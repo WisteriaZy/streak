@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:streak/app/theme/app_tokens.dart';
 import 'package:streak/core/extensions/date_extensions.dart';
+import 'package:streak/core/i18n/date_labels.dart';
 import 'package:streak/features/habits/data/habit.dart';
 import 'package:provider/provider.dart';
 import 'package:streak/features/habits/widgets/habit_heatmap.dart';
@@ -151,10 +152,13 @@ class _YearHeatmapState extends State<YearHeatmap> {
                               maxWidth: 40,
                               alignment: Alignment.centerLeft,
                               child: Text(
-                                (_wholeHistory && colDate.month == 1
-                                    ? DateFormat('MMM yy', locale)
-                                    : DateFormat.MMM(locale))
-                                    .format(colDate),
+                                _wholeHistory && colDate.month == 1
+                                    ? AppDateFormat.monthYear(
+                                        colDate,
+                                        locale,
+                                        shortMonth: true,
+                                      )
+                                    : DateFormat.MMM(locale).format(colDate),
                                 textScaler: MediaQuery.textScalerOf(context)
                                     .clamp(maxScaleFactor: 1.2),
                                 style: TextStyle(

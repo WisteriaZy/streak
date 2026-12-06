@@ -5,6 +5,7 @@ import 'package:streak/app/theme/app_palette.dart';
 import 'package:streak/app/theme/app_theme.dart';
 import 'package:streak/app/theme/app_tokens.dart';
 import 'package:streak/app/theme/color_themes.dart';
+import 'package:streak/app/theme/dynamic_color_service.dart';
 import 'package:streak/core/i18n/l10n.dart';
 import 'package:streak/core/widgets/sheet_type.dart';
 import 'package:streak/features/settings/state/settings_controller.dart';
@@ -14,6 +15,7 @@ import 'package:streak/features/settings/widgets/settings_sheets.dart';
 String colorThemeLabel(BuildContext context, ColorTheme? theme) =>
     switch (theme?.id) {
       null => context.l10n.color_theme_default,
+      ColorTheme.dynamicId => context.l10n.color_theme_dynamic,
       ColorTheme.customId => context.l10n.color_theme_custom,
       _ => theme!.name,
     };
@@ -56,24 +58,33 @@ Future<void> showColorThemeSheet(BuildContext context) {
                     subtitle: context.l10n.color_theme_hint,
                   ),
                   const SizedBox(height: 14),
+                  if (DynamicColorService.supported)
+                    _ThemeCard(
+                      name: context.l10n.color_theme_dynamic,
+                      colors: ColorTheme.dynamicFromSeed(
+                        DynamicColorService.systemAccent ?? s.accentColor,
+                      ).of(brightness),
+                      selected: s.dynamicColor,
+                      onTap: () => s.setDynamicColor(true),
+                    ),
                   _ThemeCard(
                     name: context.l10n.color_theme_default,
                     colors: _defaultColors(brightness, s.accentColor),
-                    selected: current == null,
+                    selected: !s.dynamicColor && current == null,
                     onTap: () => s.setColorTheme(null),
                   ),
                   for (final theme in ColorTheme.all)
                     _ThemeCard(
                       name: theme.name,
                       colors: theme.of(brightness),
-                      selected: current?.id == theme.id,
+                      selected: !s.dynamicColor && current?.id == theme.id,
                       onTap: () => s.setColorTheme(theme),
                     ),
                   _ThemeCard(
                     name: context.l10n.color_theme_custom,
                     colors: (s.customTheme ?? current)?.of(brightness) ??
                         _defaultColors(brightness, s.accentColor),
-                    selected: current?.id == ColorTheme.customId,
+                    selected: !s.dynamicColor && current?.id == ColorTheme.customId,
                     editable: true,
                     onTap: () => _openCustom(sheet, s),
                   ),

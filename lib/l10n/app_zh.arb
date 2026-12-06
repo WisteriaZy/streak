@@ -1409,5 +1409,22 @@
   },
   "month_fixed_day_hint": "若要每月固定在同一天，请选择“间隔”，并将其设为每 1 个月",
   "reminders_ready_title": "提醒已启用",
-  "reminder_sound_default": "默认"
+  "reminder_sound_default": "默认",
+  "color_theme_dynamic": "动态配色（跟随系统）",
+  "date_format": "日期格式",
+  "date_format_sub": "自定义应用及桌面灵动岛中的日期显示格式",
+  "date_format_auto": "自动（跟随语言）",
+  "cloud_sync": "云同步",
+  "cloud_sync_sub": "通过自建同步与 MCP 服务跨设备实时同步数据",
+  "cloud_sync_off": "未开启",
+  "cloud_sync_on": "已开启",
+  "cloud_sync_url": "服务器地址",
+  "cloud_sync_url_hint": "https://streak.example.com",
+  "cloud_sync_token": "同步令牌 (Token)",
+  "cloud_sync_token_hint": "填入服务端 .env 中的 SYNC_TOKEN",
+  "cloud_sync_test": "测试连接",
+  "cloud_sync_now": "立即同步",
+  "cloud_sync_connected": "连接成功",
+  "cloud_sync_synced": "同步完成",
+  "cloud_sync_failed": "云同步失败"
 }

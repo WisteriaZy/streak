@@ -1,0 +1,39 @@
+services:
+  streak-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: streak-server
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /data
+      PORT: ${PORT:-8016}
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8016/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - streak-net
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: streak-cloudflared
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on:
+      streak-server:
+        condition: service_healthy
+    networks:
+      - streak-net
+
+networks:
+  streak-net:
+    driver: bridge

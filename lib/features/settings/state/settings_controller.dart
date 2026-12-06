@@ -5,6 +5,7 @@ import 'package:streak/features/habits/data/habit.dart';
 import 'package:streak/app/theme/app_font.dart';
 import 'package:streak/app/theme/app_palette.dart';
 import 'package:streak/app/theme/color_themes.dart';
+import 'package:streak/app/theme/dynamic_color_service.dart';
 import 'package:streak/core/database/local_store.dart';
 import 'package:streak/core/extensions/date_extensions.dart';
 import 'package:streak/core/utils/cover_storage.dart';
@@ -15,6 +16,7 @@ import 'package:streak/features/focus/state/focus_audio.dart';
 import 'package:streak/features/focus/widgets/focus_backgrounds.dart';
 import 'package:streak/services/app_icon_service.dart';
 import 'package:streak/services/backup_service.dart';
+import 'package:streak/services/cloud_sync/cloud_sync_service.dart';
 import 'package:streak/services/home_widget_service.dart';
 
 Locale localeFromCode(String code) {
@@ -40,7 +42,12 @@ class SettingsController extends ChangeNotifier {
 
   SettingsController() {
     _load();
+    DynamicColorService.onChanged = _onSystemAccentChanged;
     if (_autoBackup > 0) Future.microtask(runAutoBackup);
+  }
+
+  void _onSystemAccentChanged() {
+    if (_dynamicColor) notifyListeners();
   }
 
   Future<void> reloadFromStore() async {
@@ -66,7 +73,9 @@ class SettingsController extends ChangeNotifier {
     _appIcon = LocalStore.setting('appIcon', 0);
     _accentColor = LocalStore.setting('accentColor', AppPalette.brand.toARGB32());
     _colorTheme = LocalStore.setting('colorTheme', '');
+    _dynamicColor = LocalStore.setting('dynamicColor', false);
     _customTheme = ColorTheme.custom(LocalStore.settingMap('customTheme'));
+    _dateFormat = LocalStore.setting('dateFormat', 0);
     _heatmapMode = LocalStore.setting('heatmapMode', 0);
     _todayCategory = LocalStore.setting('todayCategory', '');
     _minimalShortcut = LocalStore.setting('minimalShortcut', '');
@@ -169,6 +178,10 @@ class SettingsController extends ChangeNotifier {
     _autoBackupFolder = LocalStore.setting('autoBackupFolder', '');
     _readableCopy = LocalStore.setting('readableCopy', true);
     _autoSync = LocalStore.setting('autoSync', false);
+    _cloudSyncEnabled = LocalStore.setting(CloudSyncService.enabledKey, false);
+    _cloudSyncUrl = LocalStore.setting(CloudSyncService.urlKey, '');
+    _cloudSyncToken = LocalStore.setting(CloudSyncService.tokenKey, '');
+    _cloudSyncLastAt = LocalStore.setting(CloudSyncService.lastAtKey, '');
     _widgetBgColor = LocalStore.setting('widgetBgColor', defaultWidgetBg);
     _widgetOpacity = LocalStore.setting('widgetOpacity', 100);
     _widgetBorder = LocalStore.setting('widgetBorder', false);
@@ -190,7 +203,9 @@ class SettingsController extends ChangeNotifier {
   late int _appIcon;
   late int _accentColor;
   late String _colorTheme;
+  late bool _dynamicColor;
   ColorTheme? _customTheme;
+  late int _dateFormat;
   late int _heatmapMode;
   late String _todayCategory;
   late String _minimalShortcut;
@@ -271,6 +286,10 @@ class SettingsController extends ChangeNotifier {
   late String _autoBackupFolder;
   late bool _readableCopy;
   late bool _autoSync;
+  late bool _cloudSyncEnabled;
+  late String _cloudSyncUrl;
+  late String _cloudSyncToken;
+  late String _cloudSyncLastAt;
   late int _widgetBgColor;
   late int _widgetOpacity;
   late bool _widgetBorder;
@@ -314,21 +333,55 @@ class SettingsController extends ChangeNotifier {
 
   int get appIcon => _appIcon;
 
-  Color get accentColor => Color(_accentColor);
+  bool get dynamicColor => _dynamicColor;
+
+  int get dateFormat => _dateFormat;
+
+  Future<void> setDateFormat(int value) async {
+    if (_dateFormat == value) return;
+    _dateFormat = value;
+    await LocalStore.writeSetting('dateFormat', value);
+    notifyListeners();
+  }
+
+  Future<void> setDynamicColor(bool value) async {
+    _dynamicColor = value;
+    await LocalStore.writeSetting('dynamicColor', value);
+    if (value) {
+      await DynamicColorService.refresh();
+    }
+    notifyListeners();
+  }
+
+  Color get accentColor {
+    if (_dynamicColor && DynamicColorService.systemAccent != null) {
+      return DynamicColorService.systemAccent!;
+    }
+    return Color(_accentColor);
+  }
 
   Future<void> setAccentColor(Color color) async {
+    _dynamicColor = false;
+    await LocalStore.writeSetting('dynamicColor', false);
     _accentColor = color.toARGB32();
     await LocalStore.writeSetting('accentColor', _accentColor);
     notifyListeners();
   }
 
-  ColorTheme? get colorTheme => _colorTheme == ColorTheme.customId
-      ? _customTheme
-      : ColorTheme.byId(_colorTheme);
+  ColorTheme? get colorTheme {
+    if (_dynamicColor && DynamicColorService.systemAccent != null) {
+      return ColorTheme.dynamicFromSeed(DynamicColorService.systemAccent!);
+    }
+    return _colorTheme == ColorTheme.customId
+        ? _customTheme
+        : ColorTheme.byId(_colorTheme);
+  }
 
   ColorTheme? get customTheme => _customTheme;
 
   Future<void> setCustomTheme(ThemeColors light, ThemeColors dark) async {
+    _dynamicColor = false;
+    await LocalStore.writeSetting('dynamicColor', false);
     final saved = {'light': light.toMap(), 'dark': dark.toMap()};
     _customTheme = ColorTheme.custom(saved);
     _colorTheme = ColorTheme.customId;
@@ -338,11 +391,12 @@ class SettingsController extends ChangeNotifier {
   }
 
   Future<void> setColorTheme(ColorTheme? theme) async {
+    _dynamicColor = false;
+    await LocalStore.writeSetting('dynamicColor', false);
     _colorTheme = theme?.id ?? '';
     await LocalStore.writeSetting('colorTheme', _colorTheme);
     notifyListeners();
   }
-
   int get heatmapMode => _heatmapMode;
 
   bool get heatmapPath => _heatmapPath;
@@ -793,6 +847,34 @@ class SettingsController extends ChangeNotifier {
   Future<void> setAutoSync(bool value) async {
     _autoSync = value;
     await LocalStore.writeSetting('autoSync', value);
+    notifyListeners();
+  }
+
+  bool get cloudSyncEnabled => _cloudSyncEnabled;
+  String get cloudSyncUrl => _cloudSyncUrl;
+  String get cloudSyncToken => _cloudSyncToken;
+  DateTime? get cloudSyncLastAt => DateTime.tryParse(_cloudSyncLastAt);
+  bool get syncsCloud =>
+      _cloudSyncEnabled &&
+      _cloudSyncUrl.trim().isNotEmpty &&
+      _cloudSyncToken.trim().isNotEmpty;
+
+  Future<void> setCloudSyncConfig({
+    required bool enabled,
+    required String url,
+    required String token,
+  }) async {
+    _cloudSyncEnabled = enabled;
+    _cloudSyncUrl = CloudSyncService.normalizeUrl(url);
+    _cloudSyncToken = token.trim();
+    await LocalStore.writeSetting(CloudSyncService.enabledKey, _cloudSyncEnabled);
+    await LocalStore.writeSetting(CloudSyncService.urlKey, _cloudSyncUrl);
+    await LocalStore.writeSetting(CloudSyncService.tokenKey, _cloudSyncToken);
+    notifyListeners();
+  }
+
+  void refreshCloudSyncState() {
+    _cloudSyncLastAt = LocalStore.setting(CloudSyncService.lastAtKey, '');
     notifyListeners();
   }
 

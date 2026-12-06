@@ -33,6 +33,16 @@ class MainActivity : FlutterFragmentActivity() {
                 .also { FocusBridge.attach(applicationContext, it) }
         HealthBridge.attach(this, MethodChannel(flutterEngine.dartExecutor.binaryMessenger, HealthBridge.CHANNEL))
         SoundBridge.attach(applicationContext, MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SoundBridge.CHANNEL))
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "streak/platform").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getSystemAccentColor" -> result.success(
+                    if (android.os.Build.VERSION.SDK_INT >= 31)
+                        resources.getColor(android.R.color.system_accent1_500, theme)
+                    else null,
+                )
+                else -> result.notImplemented()
+            }
+        }
         live = this
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName).apply {
             setMethodCallHandler { call, result ->

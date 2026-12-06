@@ -6,6 +6,7 @@
 #include <flutter/method_channel.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "island_window.h"
@@ -44,6 +45,8 @@ class FlutterWindow : public Win32Window {
   void SendAway(bool away);
   void SweepToasts(const flutter::EncodableValue* args,
                    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
+  std::optional<int64_t> ReadSystemAccentColor() const;
+  void NotifySystemAccentChanged();
 
   flutter::DartProject project_;
 
@@ -54,6 +57,8 @@ class FlutterWindow : public Win32Window {
       island_channel_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       toast_channel_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      platform_channel_;
   std::unique_ptr<IslandWindow> island_;
   bool tray_enabled_ = false;
   bool in_tray_ = false;

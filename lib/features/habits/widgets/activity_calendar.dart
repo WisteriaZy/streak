@@ -79,8 +79,10 @@ class _ActivityCalendarState extends State<ActivityCalendar> {
                   _month.year == _today.year
                       ? DateFormat('MMMM', Localizations.localeOf(context).toString())
                           .format(_month)
-                      : DateFormat('MMMM yyyy', Localizations.localeOf(context).toString())
-                          .format(_month),
+                      : AppDateFormat.monthYear(
+                          _month,
+                          Localizations.localeOf(context).toLanguageTag(),
+                        ),
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.w800,

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:streak/app/theme/app_tokens.dart';
 
 class ThemeColors {
   const ThemeColors({
@@ -101,6 +102,57 @@ class ColorTheme {
   }
 
   static const customId = 'custom';
+  static const dynamicId = 'dynamic';
+
+  static Color _adaptAccent(Color accent, bool isDark) {
+    final luminance = accent.computeLuminance();
+    if (isDark && luminance < 0.06) return const Color(0xFFF2F2F2);
+    if (!isDark && luminance > 0.82) return const Color(0xFF1C1C1E);
+    return accent;
+  }
+
+  static ColorTheme dynamicFromSeed(Color seed) {
+    final lightScheme = ColorScheme.fromSeed(
+      seedColor: seed,
+      brightness: Brightness.light,
+    );
+    final darkScheme = ColorScheme.fromSeed(
+      seedColor: seed,
+      brightness: Brightness.dark,
+    );
+    return ColorTheme(
+      id: dynamicId,
+      name: '',
+      light: ThemeColors(
+        background: Color.lerp(const Color(0xFFEDEDF3), seed, 0.06)!,
+        card: Color.lerp(Colors.white, seed, 0.025)!,
+        high: lightScheme.surfaceContainerHigh,
+        highest: lightScheme.surfaceContainerHighest,
+        outline: lightScheme.outlineVariant,
+        text: lightScheme.onSurface,
+        muted: lightScheme.onSurfaceVariant,
+        accent: _adaptAccent(seed, false),
+        success: AppTokens.light.success,
+        warning: AppTokens.light.warning,
+        danger: AppTokens.light.danger,
+        info: AppTokens.light.info,
+      ),
+      dark: ThemeColors(
+        background: Color.lerp(const Color(0xFF0A0A0D), seed, 0.09)!,
+        card: Color.lerp(const Color(0xFF141417), seed, 0.06)!,
+        high: darkScheme.surfaceContainerHigh,
+        highest: darkScheme.surfaceContainerHighest,
+        outline: darkScheme.outlineVariant,
+        text: darkScheme.onSurface,
+        muted: darkScheme.onSurfaceVariant,
+        accent: _adaptAccent(seed, true),
+        success: AppTokens.dark.success,
+        warning: AppTokens.dark.warning,
+        danger: AppTokens.dark.danger,
+        info: AppTokens.dark.info,
+      ),
+    );
+  }
 
   static ColorTheme? custom(Map<String, dynamic> saved) {
     if (saved.isEmpty) return null;

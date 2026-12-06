@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:provider/provider.dart';
 import 'package:streak/app/theme/app_tokens.dart';
 import 'package:streak/core/express/express_motion.dart';
 import 'package:streak/core/express/express_surface.dart';
@@ -8,6 +8,7 @@ import 'package:streak/core/express/express_tabs.dart';
 import 'package:streak/core/express/express_type.dart';
 import 'package:streak/core/express/express_wave.dart';
 import 'package:streak/core/extensions/date_extensions.dart';
+import 'package:streak/core/i18n/date_labels.dart';
 import 'package:streak/core/i18n/l10n.dart';
 import 'package:streak/features/habits/widgets/category_editor_sheet.dart';
 import 'package:streak/features/habits/data/habit.dart';
@@ -16,7 +17,7 @@ import 'package:streak/features/habits/widgets/habit_heatmap.dart';
 import 'package:streak/features/habits/widgets/today_filter_sheet.dart';
 import 'package:streak/features/habits/widgets/today_intro.dart';
 import 'package:streak/features/habits/widgets/today_tiles.dart';
-
+import 'package:streak/features/settings/state/settings_controller.dart';
 class ExpressTodayHero extends StatelessWidget {
   const ExpressTodayHero({
     super.key,
@@ -41,8 +42,9 @@ class ExpressTodayHero extends StatelessWidget {
   }
 
   String _date(BuildContext context) {
-    final locale = Localizations.localeOf(context).languageCode;
-    final text = DateFormat('EEEE, d MMM', locale).format(AppClock.now());
+    final locale = Localizations.localeOf(context).toLanguageTag();
+    final format = context.watch<SettingsController>().dateFormat;
+    final text = AppDateFormat.hero(AppClock.now(), locale, format);
     return text.isEmpty ? text : text[0].toUpperCase() + text.substring(1);
   }
 

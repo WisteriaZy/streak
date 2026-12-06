@@ -66,6 +66,9 @@ class BackupData {
 class BackupService {
   const BackupService._();
 
+  static Map<String, Object?> buildPayload([List<Habit>? habits]) =>
+      _payload(habits ?? LocalStore.readHabits().values.toList());
+
   static Map<String, Object?> _payload(List<Habit> habits) => {
         'app': 'streak',
         'version': _kBackupVersion,

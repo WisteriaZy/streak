@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
 import 'package:streak/core/extensions/date_extensions.dart';
+import 'package:streak/core/i18n/date_labels.dart';
 import 'package:streak/core/i18n/l10n.dart';
 import 'package:streak/core/widgets/photo_viewer.dart';
+import 'package:streak/features/settings/state/settings_controller.dart';
 import 'package:streak/features/todos/data/todo.dart';
 import 'package:streak/features/todos/data/todo_groups.dart';
-
 List<PhotoShot> todoPhotoShots(Todo todo) => [
       for (final path in todo.photos)
         PhotoShot(path: path, text: todo.text.trim()),
@@ -39,9 +40,9 @@ String todoDateLabel(BuildContext context, DateTime date) {
   final days = date.epochDay - AppClock.today().epochDay;
   if (days == 0) return context.l10n.today;
   if (days == 1) return context.l10n.tomorrow;
-  final locale = Localizations.localeOf(context).toString();
-  final pattern = date.year == AppClock.today().year
-      ? DateFormat.MMMd(locale)
-      : DateFormat.yMMMd(locale);
-  return pattern.format(date);
+  final locale = Localizations.localeOf(context).toLanguageTag();
+  final format = context.read<SettingsController>().dateFormat;
+  return date.year == AppClock.today().year
+      ? AppDateFormat.short(date, locale, format)
+      : AppDateFormat.medium(date, locale, format);
 }
