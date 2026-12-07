@@ -1005,15 +1005,38 @@ class SyncEngine:
             rev = self.db.bump_revision(conn)
         return habit, rev
 
-    def list_todos(
+    # ------------------------------------------------------------- todos
+
+    def get_todo(self, todo_id: str, include_deleted: bool = False) -> dict[str, Any]:
+        with self.db.read_connection() as conn:
+            row = self._load_entity(conn, "todo", todo_id)
+            if row is None:
+                raise ValueError(f"Todo '{todo_id}' not found.")
+            if row["deleted_at"] is not None:
+                if not include_deleted:
+                    raise ValueError(f"Todo '{todo_id}' not found.")
+                return {
+                    "id": todo_id,
+                    "deleted": True,
+                    "deletedAt": int(row["deleted_at"]),
+                }
+        return project_todo(json.loads(row["payload_json"]))
+
+    def _todo_items(self) -> list[dict[str, Any]]:
+        return list(self.export_snapshot()["todos"])
+
+    def _filtered_todos(
         self,
         status: str = "open",
         project: str | None = None,
         tag: str | None = None,
-        target_date: str | None = None,
+        date: str | None = None,
+        query: str | None = None,
+        pinned: bool | None = None,
     ) -> list[dict[str, Any]]:
-        snap = self.export_snapshot()
-        todos = snap["todos"]
+        if status not in {"open", "done", "all"}:
+            raise ValueError("status must be 'open', 'done' or 'all'.")
+        todos = self._todo_items()
         if status == "open":
             todos = [t for t in todos if not t.get("done", False)]
         elif status == "done":
@@ -1022,101 +1045,367 @@ class SyncEngine:
             todos = [t for t in todos if t.get("project") == project]
         if tag:
             todos = [t for t in todos if tag in (t.get("tags") or [])]
-        if target_date:
-            dk = normalize_date_to_day_key(target_date)
+        if date:
+            dk = normalize_date_to_day_key(date)
+            if not date.strip():
+                raise ValueError("date cannot be blank.")
             todos = [t for t in todos if t.get("date") == dk]
+        if query:
+            needle = query.strip().lower()
+            if needle:
+                todos = [
+                    t for t in todos if needle in str(t.get("text", "")).lower()
+                ]
+        if pinned is not None:
+            todos = [t for t in todos if bool(t.get("pinned", False)) is pinned]
+        todos.sort(key=lambda t: (str(t.get("createdAt") or ""), str(t.get("id") or "")))
         return todos
+
+    def list_todos(
+        self,
+        status: str = "open",
+        project: str | None = None,
+        tag: str | None = None,
+        date: str | None = None,
+        query: str | None = None,
+        pinned: bool | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        items = self._filtered_todos(status, project, tag, date, query, pinned)
+        if offset:
+            if offset < 0:
+                raise ValueError("offset must be zero or positive.")
+            items = items[offset:]
+        if limit is not None:
+            if not 1 <= int(limit) <= 100:
+                raise ValueError("limit must be between 1 and 100.")
+            items = items[: int(limit)]
+        return [project_todo(t) for t in items]
+
+    def search_todos_page(
+        self,
+        status: str = "open",
+        project: str | None = None,
+        tag: str | None = None,
+        date: str | None = None,
+        query: str | None = None,
+        pinned: bool | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        if not 1 <= int(limit) <= 100:
+            raise ValueError("limit must be between 1 and 100.")
+        if offset < 0:
+            raise ValueError("offset must be zero or positive.")
+        items = self._filtered_todos(status, project, tag, date, query, pinned)
+        window = items[offset : offset + int(limit)]
+        return {
+            "items": [project_todo(t) for t in window],
+            "total": len(items),
+            "limit": int(limit),
+            "offset": offset,
+            "hasMore": offset + len(window) < len(items),
+        }
 
     def create_todo(
         self,
         text: str,
-        target_date: str | None = None,
+        date: str | None = None,
         priority: int = 0,
         project: str = "",
         tags: list[str] | None = None,
         estimate: int | None = None,
-    ) -> tuple[dict[str, Any], int]:
-        if not text or not text.strip():
+        time: str | None = None,
+        estimate_minutes: int | None = None,
+        pinned: bool = False,
+        steps: list[dict[str, Any]] | None = None,
+        paper: int = -1,
+        repeat: dict[str, Any] | None = None,
+        focus_only: bool = False,
+        remind_before_minutes: int | None = None,
+        idempotency_key: str | None = None,
+    ) -> tuple[dict[str, Any], int, bool]:
+        if not isinstance(text, str) or not text.strip():
             raise ValueError("Todo text cannot be empty.")
+        if priority < 0 or priority > 3:
+            raise ValueError("priority must be between 0 and 3.")
+        if paper < -1 or paper > 8:
+            raise ValueError("paper must be -1 (none) or 0..8.")
+        minutes = parse_time_to_minutes(time)
+        estimate_value = (
+            estimate_minutes if estimate_minutes is not None else estimate
+        )
+        if estimate_value is not None:
+            estimate_value = int(estimate_value)
+            if not 1 <= estimate_value <= 1440:
+                raise ValueError("estimate_minutes must be between 1 and 1440.")
+        if remind_before_minutes is not None:
+            remind_before_minutes = int(remind_before_minutes)
+            if not 0 <= remind_before_minutes <= 10080:
+                raise ValueError("remind_before_minutes must be between 0 and 10080.")
+
+        dk = ""
+        if date is not None and date.strip():
+            dk = normalize_date_to_day_key(date)
+        if dk == "" and (minutes is not None or repeat is not None):
+            raise ValueError("time and repeat require a date.")
+        if dk == "" and remind_before_minutes is not None:
+            raise ValueError("remind_before_minutes requires a date and time.")
+        if remind_before_minutes is not None and minutes is None:
+            raise ValueError("remind_before_minutes requires a time.")
+        repeat_value = normalize_repeat(repeat)
+        step_values = normalize_steps(steps)
+
+        request = {
+            "text": text.strip(),
+            "date": dk,
+            "time": minutes,
+            "estimate_minutes": estimate_value,
+            "priority": int(priority),
+            "project": project,
+            "tags": list(tags or []),
+            "pinned": bool(pinned),
+            "steps": step_values,
+            "paper": int(paper),
+            "repeat": repeat_value,
+            "focus_only": bool(focus_only),
+            "remind_before_minutes": remind_before_minutes,
+        }
+        request_hash = _request_hash(request)
         ts = now_ms()
-        dk = normalize_date_to_day_key(target_date) if target_date else ""
         todo_id = str(uuid.uuid4())
         todo_obj: dict[str, Any] = {
             "id": todo_id,
-            "text": text.strip(),
+            "text": request["text"],
             "done": False,
             "date": dk,
-            "minutes": None,
-            "estimate": int(estimate) if estimate is not None else None,
-            "priority": max(0, min(3, int(priority))),
+            "minutes": minutes,
+            "estimate": estimate_value,
+            "priority": int(priority),
             "photos": [],
-            "tags": list(tags or []),
+            "tags": request["tags"],
             "project": project,
-            "steps": [],
-            "paper": -1,
+            "steps": step_values,
+            "paper": int(paper),
             "cover": "",
-            "pinned": False,
+            "pinned": bool(pinned),
             "createdAt": utc_iso(),
             "doneAt": None,
         }
+        if repeat_value is not None:
+            todo_obj["repeat"] = repeat_value
+        if focus_only:
+            todo_obj["focusOnly"] = True
+        if remind_before_minutes is not None:
+            todo_obj["remindBefore"] = remind_before_minutes
+
         with self.db.write_transaction() as conn:
+            if idempotency_key:
+                state, saved = self.db.claim_idempotency(
+                    conn, idempotency_key, request_hash, ts
+                )
+                if state == "conflict":
+                    raise ValueError(
+                        "idempotency_key was already used with a different request."
+                    )
+                if state == "replay" and saved:
+                    return saved["todo"], int(saved.get("revision") or 0), False
             conn.execute(
                 "INSERT INTO entities(kind, id, payload_json, updated_at, deleted_at) "
                 "VALUES ('todo', ?, ?, ?, NULL)",
                 (todo_id, _canonical(todo_obj), ts),
             )
             rev = self.db.bump_revision(conn)
-        return todo_obj, rev
+            if idempotency_key:
+                self.db.store_idempotency(
+                    conn,
+                    idempotency_key,
+                    request_hash,
+                    {"todo": project_todo(todo_obj), "revision": rev},
+                    ts,
+                )
+        return project_todo(todo_obj), rev, True
 
-    def complete_todo(self, todo_id: str, done: bool = True) -> tuple[dict[str, Any], int]:
+    def complete_todo(
+        self, todo_id: str, done: bool = True
+    ) -> tuple[dict[str, Any], int, bool]:
         ts = now_ms()
         with self.db.write_transaction() as conn:
             row = self._load_entity(conn, "todo", todo_id)
             if row is None or row["deleted_at"] is not None:
                 raise ValueError(f"Todo '{todo_id}' not found.")
             todo = json.loads(row["payload_json"])
+            if todo.get("repeat"):
+                raise ValueError(
+                    "This todo repeats; use complete_todo_occurrence with the "
+                    "occurrence date instead."
+
+                )
+            if bool(todo.get("done", False)) == bool(done):
+                return project_todo(todo), self.db.get_revision(conn), False
             todo["done"] = bool(done)
             todo["doneAt"] = utc_iso() if done else None
             conn.execute(
-                "UPDATE entities SET payload_json = ?, updated_at = ? WHERE kind = 'todo' AND id = ?",
+                "UPDATE entities SET payload_json = ?, updated_at = ? "
+                "WHERE kind = 'todo' AND id = ?",
                 (_canonical(todo), ts, todo_id),
             )
             rev = self.db.bump_revision(conn)
-        return todo, rev
+        return project_todo(todo), rev, True
 
     def update_todo(
         self,
         todo_id: str,
         text: str | None = None,
-        target_date: str | None = None,
+        date: str | None = None,
         priority: int | None = None,
         project: str | None = None,
         tags: list[str] | None = None,
-    ) -> tuple[dict[str, Any], int]:
+        time: str | None = None,
+        estimate_minutes: int | None = None,
+        pinned: bool | None = None,
+        steps: list[dict[str, Any]] | None = None,
+        paper: int | None = None,
+        repeat: dict[str, Any] | None = None,
+        focus_only: bool | None = None,
+        remind_before_minutes: int | None = None,
+        clear_date: bool = False,
+        clear_time: bool = False,
+        clear_estimate: bool = False,
+        clear_repeat: bool = False,
+        clear_reminder: bool = False,
+        expected_updated_at: int | None = None,
+    ) -> tuple[dict[str, Any], int, bool]:
+        if text is not None and not text.strip():
+            raise ValueError("Todo text cannot be empty.")
+        if priority is not None and not 0 <= priority <= 3:
+            raise ValueError("priority must be between 0 and 3.")
+        if paper is not None and not -1 <= paper <= 8:
+            raise ValueError("paper must be -1 (none) or 0..8.")
+        if clear_date and date is not None:
+            raise ValueError("Cannot set date and clear_date in the same call.")
+        if clear_time and time is not None:
+            raise ValueError("Cannot set time and clear_time in the same call.")
+        if clear_estimate and estimate_minutes is not None:
+            raise ValueError(
+                "Cannot set estimate_minutes and clear_estimate in the same call."
+            )
+        if clear_repeat and repeat is not None:
+            raise ValueError("Cannot set repeat and clear_repeat in the same call.")
+        if clear_reminder and remind_before_minutes is not None:
+            raise ValueError(
+                "Cannot set remind_before_minutes and clear_reminder in the same call."
+            )
+        minutes = parse_time_to_minutes(time) if time is not None else None
+        if estimate_minutes is not None and not 1 <= int(estimate_minutes) <= 1440:
+            raise ValueError("estimate_minutes must be between 1 and 1440.")
+        if (
+            remind_before_minutes is not None
+            and not 0 <= int(remind_before_minutes) <= 10080
+        ):
+            raise ValueError("remind_before_minutes must be between 0 and 10080.")
+        repeat_value = normalize_repeat(repeat) if repeat is not None else None
+        step_values = normalize_steps(steps) if steps is not None else None
+
+        touched = any(
+            value is not None
+            for value in (
+                text,
+                date,
+                priority,
+                project,
+                tags,
+                time,
+                estimate_minutes,
+                pinned,
+                steps,
+                paper,
+                repeat,
+                focus_only,
+                remind_before_minutes,
+            )
+        ) or any(
+            (clear_date, clear_time, clear_estimate, clear_repeat, clear_reminder)
+        )
+        if not touched:
+            raise ValueError("Nothing to update; pass at least one field or clear flag.")
+
         ts = now_ms()
         with self.db.write_transaction() as conn:
             row = self._load_entity(conn, "todo", todo_id)
             if row is None or row["deleted_at"] is not None:
                 raise ValueError(f"Todo '{todo_id}' not found.")
-            todo = json.loads(row["payload_json"])
-            if text is not None and text.strip():
-                todo["text"] = text.strip()
-            if target_date is not None:
-                todo["date"] = (
-                    normalize_date_to_day_key(target_date) if target_date.strip() else ""
+            if (
+                expected_updated_at is not None
+                and int(row["updated_at"] or 0) != int(expected_updated_at)
+            ):
+                raise ValueError(
+                    "Todo changed since expected_updated_at; fetch it again first."
                 )
+            todo = json.loads(row["payload_json"])
+            if text is not None:
+                todo["text"] = text.strip()
+            if clear_date:
+                todo["date"] = ""
+                todo["minutes"] = None
+                todo.pop("remindBefore", None)
+                todo.pop("repeat", None)
+            elif date is not None:
+                todo["date"] = (
+                    normalize_date_to_day_key(date)
+                    if date.strip()
+                    else ""
+                )
+            if clear_time:
+                todo["minutes"] = None
+                todo.pop("remindBefore", None)
+            elif minutes is not None:
+                todo["minutes"] = minutes
+                if not todo.get("date"):
+                    raise ValueError("time requires a date.")
+            if clear_estimate:
+                todo["estimate"] = None
+            elif estimate_minutes is not None:
+                todo["estimate"] = int(estimate_minutes)
+            if clear_repeat:
+                todo.pop("repeat", None)
+            elif repeat_value is not None:
+                if not todo.get("date"):
+                    raise ValueError("repeat requires a date.")
+                todo["repeat"] = repeat_value
+            if clear_reminder:
+                todo.pop("remindBefore", None)
+            elif remind_before_minutes is not None:
+                todo["remindBefore"] = int(remind_before_minutes)
             if priority is not None:
-                todo["priority"] = max(0, min(3, int(priority)))
+                todo["priority"] = int(priority)
             if project is not None:
                 todo["project"] = project
             if tags is not None:
                 todo["tags"] = list(tags)
+            if pinned is not None:
+                todo["pinned"] = bool(pinned)
+            if step_values is not None:
+                todo["steps"] = step_values
+            if paper is not None:
+                todo["paper"] = int(paper)
+            if focus_only is not None:
+                if focus_only:
+                    todo["focusOnly"] = True
+                else:
+                    todo.pop("focusOnly", None)
+            if todo.get("remindBefore") is not None and todo.get("minutes") is None:
+                raise ValueError("remind_before_minutes requires a time.")
+            if row["payload_json"] == _canonical(todo):
+                return project_todo(todo), self.db.get_revision(conn), False
             conn.execute(
-                "UPDATE entities SET payload_json = ?, updated_at = ? WHERE kind = 'todo' AND id = ?",
+                "UPDATE entities SET payload_json = ?, updated_at = ? "
+                "WHERE kind = 'todo' AND id = ?",
                 (_canonical(todo), ts, todo_id),
             )
             rev = self.db.bump_revision(conn)
-        return todo, rev
+        return project_todo(todo), rev, True
 
     def list_notes(
         self, habit_id: str | None = None, limit: int = 30
@@ -1211,7 +1500,7 @@ class SyncEngine:
             )
 
         todos_for_day = [
-            t
+            project_todo(t)
             for t in snap["todos"]
             if t.get("date") == dk or (not t.get("date") and not t.get("done", False))
         ]
@@ -1235,3 +1524,483 @@ class SyncEngine:
                 int(f.get("seconds", 0)) // 60 for f in focus_for_day
             ),
         }
+
+    # ------------------------------------------------------- todo steps
+
+    def _open_todo(
+        self, conn: sqlite3.Connection, todo_id: str
+    ) -> tuple[sqlite3.Row, dict[str, Any]]:
+        row = self._load_entity(conn, "todo", todo_id)
+        if row is None or row["deleted_at"] is not None:
+            raise ValueError(f"Todo '{todo_id}' not found.")
+        return row, json.loads(row["payload_json"])
+
+    def add_todo_step(
+        self, todo_id: str, text: str
+    ) -> tuple[dict[str, Any], int]:
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("Step text cannot be empty.")
+        ts = now_ms()
+        with self.db.write_transaction() as conn:
+            _, todo = self._open_todo(conn, todo_id)
+            todo.setdefault("steps", []).append(
+                {"id": str(uuid.uuid4()), "text": text.strip(), "done": False}
+            )
+            conn.execute(
+                "UPDATE entities SET payload_json = ?, updated_at = ? "
+                "WHERE kind = 'todo' AND id = ?",
+                (_canonical(todo), ts, todo_id),
+            )
+            rev = self.db.bump_revision(conn)
+        return project_todo(todo), rev
+
+    def _todo_step(
+        self, todo: dict[str, Any], step_id: str
+    ) -> dict[str, Any]:
+        for step in todo.get("steps") or []:
+            if step.get("id") == step_id:
+                return step
+        raise ValueError(f"Step '{step_id}' not found on this todo.")
+
+    def update_todo_step(
+        self, todo_id: str, step_id: str, text: str
+    ) -> tuple[dict[str, Any], int]:
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("Step text cannot be empty.")
+        ts = now_ms()
+        with self.db.write_transaction() as conn:
+            _, todo = self._open_todo(conn, todo_id)
+            step = self._todo_step(todo, step_id)
+            step["text"] = text.strip()
+            conn.execute(
+                "UPDATE entities SET payload_json = ?, updated_at = ? "
+                "WHERE kind = 'todo' AND id = ?",
+                (_canonical(todo), ts, todo_id),
+            )
+            rev = self.db.bump_revision(conn)
+        return project_todo(todo), rev
+
+    def complete_todo_step(
+        self, todo_id: str, step_id: str, done: bool = True
+    ) -> tuple[dict[str, Any], int, bool]:
+        ts = now_ms()
+        with self.db.write_transaction() as conn:
+            _, todo = self._open_todo(conn, todo_id)
+            step = self._todo_step(todo, step_id)
+            if bool(step.get("done", False)) == bool(done):
+                return project_todo(todo), self.db.get_revision(conn), False
+            step["done"] = bool(done)
+            conn.execute(
+                "UPDATE entities SET payload_json = ?, updated_at = ? "
+                "WHERE kind = 'todo' AND id = ?",
+                (_canonical(todo), ts, todo_id),
+            )
+            rev = self.db.bump_revision(conn)
+        return project_todo(todo), rev, True
+
+    def remove_todo_step(
+        self, todo_id: str, step_id: str
+    ) -> tuple[dict[str, Any], int]:
+        ts = now_ms()
+        with self.db.write_transaction() as conn:
+            _, todo = self._open_todo(conn, todo_id)
+            self._todo_step(todo, step_id)
+            todo["steps"] = [
+                s for s in todo.get("steps") or [] if s.get("id") != step_id
+            ]
+            conn.execute(
+                "UPDATE entities SET payload_json = ?, updated_at = ? "
+                "WHERE kind = 'todo' AND id = ?",
+                (_canonical(todo), ts, todo_id),
+            )
+            rev = self.db.bump_revision(conn)
+        return project_todo(todo), rev
+
+    # ------------------------------------------- recurring / delete / restore
+
+    def complete_todo_occurrence(
+        self,
+        todo_id: str,
+        occurrence_date: str,
+        idempotency_key: str,
+        today_date: str | None = None,
+    ) -> tuple[dict[str, Any], int, bool]:
+        if not idempotency_key or not idempotency_key.strip():
+            raise ValueError("idempotency_key is required for recurring completion.")
+        if not occurrence_date or not occurrence_date.strip():
+            raise ValueError("occurrence_date is required.")
+        occurrence = normalize_date_to_day_key(occurrence_date)
+        today_key = (
+            normalize_date_to_day_key(today_date)
+            if today_date and today_date.strip()
+            else format_day_key(datetime.now().date())
+        )
+        occurrence_day = parse_day_key(occurrence)
+        today_day = parse_day_key(today_key)
+        if occurrence_day is None or today_day is None:
+            raise ValueError("Invalid date.")
+        request_hash = _request_hash(
+            {
+                "todo_id": todo_id,
+                "occurrence_date": occurrence,
+                "today_date": today_key,
+            }
+        )
+        ts = now_ms()
+        with self.db.write_transaction() as conn:
+            state, saved = self.db.claim_idempotency(
+                conn, idempotency_key.strip(), request_hash, ts
+            )
+            if state == "conflict":
+                raise ValueError(
+                    "idempotency_key was already used with a different request."
+                )
+            if state == "replay" and saved:
+                return saved, int(saved.get("revision") or 0), False
+            _, todo = self._open_todo(conn, todo_id)
+            repeat = todo.get("repeat")
+            if not isinstance(repeat, dict):
+                raise ValueError("This todo does not repeat.")
+            if todo.get("done"):
+                raise ValueError("This todo occurrence is already completed.")
+            if todo.get("date") != occurrence:
+                raise ValueError(
+                    "occurrence_date does not match the current due date of this todo."
+                )
+            next_day = next_repeat_day(repeat, occurrence_day, today_day)
+            record = done_record(todo)
+            next_todo = dict(todo)
+            next_todo["date"] = format_day_key(next_day)
+            next_todo["repeat"] = advance_repeat(repeat)
+            next_todo["steps"] = [
+                {**step, "done": False} for step in todo.get("steps") or []
+            ]
+            next_todo["done"] = False
+            next_todo["doneAt"] = None
+            conn.execute(
+                "UPDATE entities SET payload_json = ?, updated_at = ? "
+                "WHERE kind = 'todo' AND id = ?",
+                (_canonical(next_todo), ts, todo_id),
+            )
+            conn.execute(
+                "INSERT INTO entities(kind, id, payload_json, updated_at, deleted_at) "
+                "VALUES ('todo', ?, ?, ?, NULL)",
+                (record["id"], _canonical(record), ts),
+            )
+            rev = self.db.bump_revision(conn)
+            payload = {
+                "completed": project_todo(record),
+                "next": project_todo(next_todo),
+                "revision": rev,
+            }
+            self.db.store_idempotency(
+                conn, idempotency_key.strip(), request_hash, payload, ts
+            )
+        return payload, rev, True
+
+    def delete_todo(
+        self, todo_id: str, confirm: bool = False
+    ) -> dict[str, Any]:
+        ts = now_ms()
+        with self.db.write_transaction() as conn:
+            row = self._load_entity(conn, "todo", todo_id)
+            if row is None:
+                raise ValueError(f"Todo '{todo_id}' not found.")
+            if row["deleted_at"] is not None:
+                return {
+                    "id": todo_id,
+                    "deleted": True,
+                    "unchanged": True,
+                    "requiresConfirmation": False,
+                    "revision": self.db.get_revision(conn),
+                }
+            todo = json.loads(row["payload_json"])
+            if not confirm:
+                return {
+                    "id": todo_id,
+                    "deleted": False,
+                    "requiresConfirmation": True,
+                    "summary": {
+                        "text": todo.get("text", ""),
+                        "done": bool(todo.get("done", False)),
+                        "date": todo.get("date", ""),
+                        "project": todo.get("project", ""),
+                        "tags": list(todo.get("tags") or []),
+                    },
+                    "revision": self.db.get_revision(conn),
+                }
+            conn.execute(
+                "UPDATE entities SET deleted_at = ?, updated_at = 0 "
+                "WHERE kind = 'todo' AND id = ?",
+                (ts, todo_id),
+            )
+            rev = self.db.bump_revision(conn)
+        return {
+            "id": todo_id,
+            "deleted": True,
+            "requiresConfirmation": False,
+            "revision": rev,
+        }
+
+    def restore_todo(
+        self, todo_id: str, confirm: bool = False
+    ) -> dict[str, Any]:
+        ts = now_ms()
+        with self.db.write_transaction() as conn:
+            row = self._load_entity(conn, "todo", todo_id)
+            if row is None or row["deleted_at"] is None:
+                raise ValueError(f"No deleted todo '{todo_id}' to restore.")
+            deleted_at = int(row["deleted_at"] or 0)
+            if deleted_at < ts - FORGET_AFTER_MS:
+                raise ValueError(
+                    f"Todo '{todo_id}' is beyond the restore window and cannot return."
+                )
+            todo = json.loads(row["payload_json"])
+            if not confirm:
+                return {
+                    "id": todo_id,
+                    "deleted": True,
+                    "requiresConfirmation": True,
+                    "summary": {
+                        "text": todo.get("text", ""),
+                        "date": todo.get("date", ""),
+                    },
+                    "revision": self.db.get_revision(conn),
+                }
+            conn.execute(
+                "UPDATE entities SET deleted_at = NULL, updated_at = ? "
+                "WHERE kind = 'todo' AND id = ?",
+                (ts, todo_id),
+            )
+            rev = self.db.bump_revision(conn)
+        return {
+            "id": todo_id,
+            "deleted": False,
+            "restored": True,
+            "requiresConfirmation": False,
+            "revision": rev,
+        }
+
+
+def _request_hash(payload: Any) -> str:
+    import hashlib
+
+    return hashlib.sha256(_canonical(payload).encode("utf-8")).hexdigest()
+
+
+def parse_time_to_minutes(value: str | None) -> int | None:
+    """Parse an MCP HH:MM clock time into Streak's minute-of-day."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("time must be a HH:MM string.")
+    text = value.strip()
+    if not text:
+        raise ValueError("time cannot be blank.")
+    parts = text.split(":")
+    if (
+        len(parts) != 2
+        or len(parts[0]) != 2
+        or len(parts[1]) != 2
+        or not parts[0].isdigit()
+        or not parts[1].isdigit()
+    ):
+        raise ValueError("time must use HH:MM (24-hour), e.g. 09:05.")
+    hour, minute = int(parts[0]), int(parts[1])
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError("time must be between 00:00 and 23:59.")
+    return hour * 60 + minute
+
+
+def minutes_to_time(value: Any) -> str | None:
+    if not isinstance(value, int) or value < 0:
+        return None
+    hour, minute = divmod(value, 60)
+    return f"{hour:02d}:{minute:02d}"
+
+
+def normalize_steps(steps: Any) -> list[dict[str, Any]]:
+    if steps is None:
+        return []
+    if not isinstance(steps, list):
+        raise ValueError("steps must be a list of objects with a text field.")
+    out: list[dict[str, Any]] = []
+    for raw in steps:
+        if isinstance(raw, str):
+            text = raw
+        elif isinstance(raw, dict):
+            text = raw.get("text")
+        else:
+            raise ValueError("Each step must be a string or an object with text.")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("Step text cannot be empty.")
+        out.append(
+            {
+                "id": str(uuid.uuid4()),
+                "text": text.strip(),
+                "done": bool(raw.get("done")) if isinstance(raw, dict) else False,
+            }
+        )
+    return out
+
+
+REPEAT_UNITS = {
+    "days": 0,
+    "day": 0,
+    "weeks": 1,
+    "week": 1,
+    "months": 2,
+    "month": 2,
+    "years": 3,
+    "year": 3,
+}
+
+
+def normalize_repeat(spec: Any) -> dict[str, Any] | None:
+    if spec is None:
+        return None
+    if not isinstance(spec, dict):
+        raise ValueError("repeat must be an object.")
+    unit_raw = str(spec.get("unit", "days")).lower()
+    if unit_raw not in REPEAT_UNITS:
+        raise ValueError("repeat.unit must be days, weeks, months or years.")
+    every = spec.get("every", 1)
+    if not isinstance(every, int) or every < 1:
+        raise ValueError("repeat.every must be a positive integer.")
+    weekdays: list[int] = []
+    for day in spec.get("weekdays") or []:
+        if not isinstance(day, int) or not 1 <= day <= 7:
+            raise ValueError("repeat.weekdays must be integers 1..7 (Mon=1).")
+        if day not in weekdays:
+            weekdays.append(day)
+    day_of_month = spec.get("day", 0)
+    if not isinstance(day_of_month, int) or not 0 <= day_of_month <= 31:
+        raise ValueError("repeat.day must be 0..31.")
+    if weekdays and REPEAT_UNITS[unit_raw] != 1:
+        raise ValueError("repeat.weekdays only applies to weekly repeats.")
+    out: dict[str, Any] = {"unit": REPEAT_UNITS[unit_raw], "every": every}
+    if weekdays:
+        out["weekdays"] = sorted(weekdays)
+    if spec.get("by_weekday"):
+        out["byWeekday"] = True
+    if day_of_month:
+        out["day"] = day_of_month
+    if spec.get("from_done"):
+        out["fromDone"] = True
+    if spec.get("last_day"):
+        out["lastDay"] = True
+    if spec.get("spaced"):
+        out["spaced"] = True
+    out["stage"] = 0
+    return out
+
+
+def advance_repeat(repeat: dict[str, Any]) -> dict[str, Any]:
+    out = dict(repeat)
+    if out.get("spaced"):
+        out["stage"] = int(out.get("stage", 0)) + 1
+    return out
+
+
+SPACED_GAPS = [1, 2, 4, 7, 15, 30, 60]
+
+
+def _week_of_month(value: date) -> int:
+    return (value.day - 1) // 7 + 1
+
+
+def _month_end(year: int, month: int) -> date:
+    if month == 12:
+        return date(year, 12, 31)
+    return date(year, month + 1, 1) - timedelta(days=1)
+
+
+def _clamp_day(year: int, month: int, day: int) -> date:
+    last = _month_end(year, month)
+    return date(last.year, last.month, min(day, last.day))
+
+
+def _nth_weekday(month: date, weekday: int, nth: int) -> date:
+    first = date(month.year, month.month, 1)
+    offset = (weekday - first.isoweekday()) % 7
+    candidate = first + timedelta(days=offset + 7 * (min(nth, 5) - 1))
+    if nth < 5 and candidate.month == first.month:
+        return candidate
+    last = _month_end(first.year, first.month)
+    while last.isoweekday() != weekday:
+        last -= timedelta(days=1)
+    return last
+
+
+def _repeat_step(from_day: date, anchor: date, repeat: dict[str, Any]) -> date:
+    unit = int(repeat.get("unit", 0))
+    every = max(1, int(repeat.get("every", 1)))
+    if unit == 0:
+        return from_day + timedelta(days=every)
+    if unit == 1:
+        weekdays = sorted(repeat.get("weekdays") or [])
+        if not weekdays:
+            return from_day + timedelta(days=7 * every)
+        for day in weekdays:
+            if day > from_day.isoweekday():
+                return from_day + timedelta(days=day - from_day.isoweekday())
+        monday = from_day - timedelta(days=from_day.isoweekday() - 1)
+        return monday + timedelta(days=7 * every + weekdays[0] - 1)
+    if unit == 2:
+        months = (from_day.year * 12 + from_day.month - 1) + every
+        year, month_index = divmod(months, 12)
+        month = month_index + 1
+        if repeat.get("lastDay"):
+            return _month_end(year, month)
+        if repeat.get("byWeekday"):
+            nth = int(repeat.get("day") or _week_of_month(anchor))
+            return _nth_weekday(date(year, month, 1), anchor.isoweekday(), nth)
+        day = int(repeat.get("day") or anchor.day)
+        return _clamp_day(year, month, day)
+    year = from_day.year + every
+    day = int(repeat.get("day") or anchor.day)
+    return _clamp_day(year, anchor.month, day)
+
+
+def next_repeat_day(repeat: dict[str, Any], due: date, today: date) -> date:
+    """Port of Streak's TodoRepeat.after for the occurrence being completed."""
+    if repeat.get("spaced"):
+        stage = int(repeat.get("stage", 0))
+        gap = SPACED_GAPS[min(max(stage, 0), len(SPACED_GAPS) - 1)]
+        nxt = today + timedelta(days=gap)
+        return nxt if nxt > today else today + timedelta(days=1)
+    start = today if repeat.get("fromDone") else due
+    for _ in range(5000):
+        nxt = _repeat_step(start, due, repeat)
+        if nxt > today:
+            return nxt
+        start = nxt
+    return today + timedelta(days=1)
+
+
+def done_record(todo: dict[str, Any]) -> dict[str, Any]:
+    """Mirror Flutter Todo.doneRecord for a completed occurrence."""
+    return {
+        "id": str(uuid.uuid4()),
+        "text": todo.get("text", ""),
+        "done": True,
+        "date": todo.get("date", ""),
+        "minutes": todo.get("minutes"),
+        "estimate": todo.get("estimate"),
+        "priority": int(todo.get("priority", 0)),
+        "tags": list(todo.get("tags") or []),
+        "project": todo.get("project", ""),
+        "steps": [dict(s) for s in todo.get("steps") or []],
+        "paper": int(todo.get("paper", -1)),
+        "createdAt": todo.get("createdAt"),
+        "doneAt": utc_iso(),
+    }
+
+
+def project_todo(todo: dict[str, Any]) -> dict[str, Any]:
+    """MCP-safe Todo projection: never expose device-local attachment paths."""
+    out = {k: v for k, v in todo.items() if k not in {"photos", "cover"}}
+    out["has_photos"] = bool(todo.get("photos"))
+    out["has_cover"] = bool(todo.get("cover"))
+    out["time"] = minutes_to_time(todo.get("minutes"))
+    return out

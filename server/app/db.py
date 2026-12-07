@@ -11,7 +11,7 @@ from typing import Any, Iterator
 
 from app.config import Settings
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -49,8 +49,20 @@ CREATE TABLE IF NOT EXISTS settings (
     value_json TEXT NOT NULL,
     updated_at INTEGER NOT NULL DEFAULT 0
 );
-"""
 
+CREATE TABLE IF NOT EXISTS mcp_idempotency (
+    scope TEXT NOT NULL,
+    key TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    response_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (scope, key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_mcp_idempotency_expiry
+    ON mcp_idempotency(expires_at);
+"""
 
 class Database:
     """SQLite WAL persistence layer with a process-wide write lock."""
@@ -78,17 +90,34 @@ class Database:
 
     def _init_schema(self) -> None:
         with self.write_transaction() as conn:
+            current = self._schema_version(conn)
+            if current > SCHEMA_VERSION:
+                raise RuntimeError(
+                    "Database schema is newer than this server supports "
+                    f"({current} > {SCHEMA_VERSION}); refusing to downgrade."
+                )
             for stmt in SCHEMA_SQL.strip().split(";"):
                 sql = stmt.strip()
                 if sql:
                     conn.execute(sql)
             conn.execute(
-                "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
+                "INSERT INTO meta(key, value) VALUES ('schema_version', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (str(SCHEMA_VERSION),),
             )
             conn.execute(
                 "INSERT OR IGNORE INTO meta(key, value) VALUES ('revision', '0')"
             )
+
+    @staticmethod
+    def _schema_version(conn: sqlite3.Connection) -> int:
+        try:
+            row = conn.execute(
+                "SELECT value FROM meta WHERE key = 'schema_version'"
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return 0
+        return int(row["value"]) if row else 0
 
     @contextmanager
     def read_connection(self) -> Iterator[sqlite3.Connection]:
@@ -163,3 +192,77 @@ class Database:
                     path.unlink(missing_ok=True)
             except OSError:
                 pass
+
+    IDEMPOTENCY_SCOPE = "default"
+    IDEMPOTENCY_TTL_MS = 30 * 24 * 60 * 60 * 1000
+
+    def claim_idempotency(
+        self,
+        conn: sqlite3.Connection,
+        key: str,
+        request_hash: str,
+        now: int,
+    ) -> tuple[str, Any | None]:
+        """Reserve a key inside the caller's transaction.
+
+        Returns ("new", None), ("replay", saved payload) or ("conflict", None).
+        A "new" reservation is only durable if the caller commits the same
+        transaction that creates the entity, so a crash cannot strand a key.
+        """
+        self.prune_idempotency(conn, now)
+        row = conn.execute(
+            "SELECT request_hash, response_json FROM mcp_idempotency "
+            "WHERE scope = ? AND key = ?",
+            (self.IDEMPOTENCY_SCOPE, key),
+        ).fetchone()
+        if row is None:
+            conn.execute(
+                "INSERT INTO mcp_idempotency"
+                "(scope, key, request_hash, response_json, created_at, expires_at) "
+                "VALUES (?, ?, ?, '{}', ?, ?)",
+                (
+                    self.IDEMPOTENCY_SCOPE,
+                    key,
+                    request_hash,
+                    now,
+                    now + self.IDEMPOTENCY_TTL_MS,
+                ),
+            )
+            return "new", None
+        if row["request_hash"] != request_hash:
+            return "conflict", None
+        try:
+            saved = json.loads(row["response_json"])
+        except json.JSONDecodeError:
+            return "conflict", None
+        if not saved:
+            # Reservation from an older failed attempt: let this call proceed.
+            return "new", None
+        return "replay", saved
+
+    def store_idempotency(
+        self,
+        conn: sqlite3.Connection,
+        key: str,
+        request_hash: str,
+        payload: Any,
+        now: int,
+    ) -> None:
+        conn.execute(
+            "UPDATE mcp_idempotency SET request_hash = ?, response_json = ?, "
+            "created_at = ?, expires_at = ? WHERE scope = ? AND key = ?",
+            (
+                request_hash,
+                json.dumps(payload, ensure_ascii=False),
+                now,
+                now + self.IDEMPOTENCY_TTL_MS,
+                self.IDEMPOTENCY_SCOPE,
+                key,
+            ),
+        )
+
+    def prune_idempotency(self, conn: sqlite3.Connection, now: int) -> int:
+        cur = conn.execute(
+            "DELETE FROM mcp_idempotency WHERE expires_at < ?", (now,)
+        )
+        return int(cur.rowcount or 0)
