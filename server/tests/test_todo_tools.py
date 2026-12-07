@@ -17,6 +17,8 @@ from app.merge import (
     SyncEngine,
     next_repeat_day,
     parse_time_to_minutes,
+    project_habit,
+    project_note,
     project_todo,
 )
 
@@ -649,3 +651,103 @@ def test_time_parsing_edges():
 
 def test_forget_window_constant_is_120_days():
     assert FORGET_AFTER_MS == 120 * 24 * 60 * 60 * 1000
+
+
+def test_habit_and_note_projection_strip_local_paths():
+    habit = project_habit(
+        {
+            "id": "h1",
+            "name": "Run",
+            "coverPath": "/data/user/0/com.streak/app_flutter/cover.jpg",
+            "bookCoverPath": "C:\\Users\\me\\book.png",
+        }
+    )
+    assert "coverPath" not in habit and "bookCoverPath" not in habit
+    assert habit["has_cover"] is True and habit["has_book_cover"] is True
+
+    note = project_note(
+        {"id": "n1", "text": "felt good", "photos": ["/storage/emulated/0/DCIM/a.jpg"]}
+    )
+    assert "photos" not in note and note["has_photos"] is True
+
+    blob = json.dumps({"habit": habit, "note": note})
+    assert "/data/user" not in blob and "/storage/emulated" not in blob
+    assert "Users" not in blob
+
+
+def test_mcp_habit_and_note_redaction(tmp_path: Path):
+    app = create_app(make_settings(tmp_path))
+
+    async def scenario():
+        async with open_client(app) as client:
+            await client.post(
+                "/mcp/",
+                headers=_mcp_headers(),
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {},
+                        "clientInfo": {"name": "pytest", "version": "1.0"},
+                    },
+                },
+            )
+            pushed = await client.post(
+                "/api/v1/sync",
+                headers={"Authorization": f"Bearer {SYNC_TOKEN}"},
+                json={
+                    "knownRevision": 0,
+                    "payload": {
+                        "habits": [
+                            {
+                                "id": "habit-1",
+                                "name": "Run",
+                                "coverPath": "/data/user/0/app/cover.jpg",
+                                "bookCoverPath": "/data/user/0/app/book.jpg",
+                                "numberOfCompletionsPerDay": 1,
+                                "createdAt": "2026-03-01T08:00:00Z",
+                            }
+                        ],
+                        "notes": [
+                            {
+                                "id": "note-1",
+                                "habitId": "habit-1",
+                                "date": "07-12-2026",
+                                "type": 0,
+                                "text": "felt good",
+                                "photos": ["/storage/emulated/0/DCIM/a.jpg"],
+                                "createdAt": "2026-12-07T09:00:00Z",
+                            }
+                        ],
+                    },
+                },
+            )
+            assert pushed.status_code == 200, pushed.text
+
+            habits = await _call(client, "list_habits", {})
+            assert isinstance(habits, list) and len(habits) == 1
+            assert "coverPath" not in habits[0] and "bookCoverPath" not in habits[0]
+            assert habits[0]["has_cover"] is True
+
+            notes = await _call(client, "list_notes", {})
+            assert isinstance(notes, list) and len(notes) == 1
+            assert "photos" not in notes[0] and notes[0]["has_photos"] is True
+
+            overview = await _call(client, "get_today_overview", {"date": "2026-12-07"})
+            blob = json.dumps(overview)
+            assert "/data/user" not in blob and "/storage/emulated" not in blob
+
+            created = await _call(client, "create_habit", {"name": "Read"})
+            assert "coverPath" not in created["habit"]
+            assert created["habit"]["has_cover"] is False
+
+            updated = await _call(
+                client,
+                "update_habit",
+                {"habit_id": created["habit"]["id"], "name": "Read more"},
+            )
+            assert "bookCoverPath" not in updated["habit"]
+
+    asyncio.run(scenario())

@@ -1505,7 +1505,9 @@ class SyncEngine:
             for t in snap["todos"]
             if t.get("date") == dk or (not t.get("date") and not t.get("done", False))
         ]
-        notes_for_day = [n for n in snap["notes"] if n.get("date") == dk]
+        notes_for_day = [
+            project_note(n) for n in snap["notes"] if n.get("date") == dk
+        ]
         focus_for_day = [
             f
             for f in snap["focus"]
@@ -2004,4 +2006,21 @@ def project_todo(todo: dict[str, Any]) -> dict[str, Any]:
     out["has_photos"] = bool(todo.get("photos"))
     out["has_cover"] = bool(todo.get("cover"))
     out["time"] = minutes_to_time(todo.get("minutes"))
+    return out
+
+
+def project_habit(habit: dict[str, Any]) -> dict[str, Any]:
+    """MCP-safe Habit projection: never expose device-local cover paths."""
+    out = {
+        k: v for k, v in habit.items() if k not in {"coverPath", "bookCoverPath"}
+    }
+    out["has_cover"] = bool(habit.get("coverPath"))
+    out["has_book_cover"] = bool(habit.get("bookCoverPath"))
+    return out
+
+
+def project_note(note: dict[str, Any]) -> dict[str, Any]:
+    """MCP-safe HabitNote projection: never expose device-local photo paths."""
+    out = {k: v for k, v in note.items() if k != "photos"}
+    out["has_photos"] = bool(note.get("photos"))
     return out

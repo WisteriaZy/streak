@@ -7,7 +7,7 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 
 from app.events import EventBroadcaster
-from app.merge import SyncEngine
+from app.merge import SyncEngine, project_habit, project_note
 
 
 def create_mcp_server(
@@ -286,8 +286,9 @@ occurrence_date must equal the todo's current date. today_date is the caller's l
     @mcp.tool()
     def list_habits(include_archived: bool = False) -> str:
         """List all Streak habits with their schedules, targets, and completion history."""
+        habits = engine.list_habits(include_archived=include_archived)
         return json.dumps(
-            engine.list_habits(include_archived=include_archived), ensure_ascii=False
+            [project_habit(h) for h in habits], ensure_ascii=False
         )
 
     @mcp.tool()
@@ -335,7 +336,9 @@ occurrence_date must equal the todo's current date. today_date is the caller's l
             category=category,
         )
         _finish(rev, True)
-        return json.dumps({"habit": habit, "revision": rev}, ensure_ascii=False)
+        return json.dumps(
+            {"habit": project_habit(habit), "revision": rev}, ensure_ascii=False
+        )
 
     @mcp.tool()
     def update_habit(
@@ -354,16 +357,17 @@ occurrence_date must equal the todo's current date. today_date is the caller's l
             archived=archived,
         )
         _finish(rev, True)
-        return json.dumps({"habit": habit, "revision": rev}, ensure_ascii=False)
+        return json.dumps(
+            {"habit": project_habit(habit), "revision": rev}, ensure_ascii=False
+        )
 
     # ---------------------------------------------------------------- notes
 
     @mcp.tool()
     def list_notes(habit_id: str | None = None, limit: int = 30) -> str:
         """List habit notes, optionally filtered by habit_id."""
-        return json.dumps(
-            engine.list_notes(habit_id=habit_id, limit=limit), ensure_ascii=False
-        )
+        notes = engine.list_notes(habit_id=habit_id, limit=limit)
+        return json.dumps([project_note(n) for n in notes], ensure_ascii=False)
 
     @mcp.tool()
     def add_habit_note(
@@ -377,7 +381,9 @@ occurrence_date must equal the todo's current date. today_date is the caller's l
             habit_id=habit_id, text=text, target_date=date, note_type=note_type
         )
         _finish(rev, True)
-        return json.dumps({"note": note, "revision": rev}, ensure_ascii=False)
+        return json.dumps(
+            {"note": project_note(note), "revision": rev}, ensure_ascii=False
+        )
 
     @mcp.tool()
     def list_focus_sessions(days: int = 14) -> str:
