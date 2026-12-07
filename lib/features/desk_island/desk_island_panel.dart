@@ -409,9 +409,11 @@ class _WeekStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     final habits = context.watch<HabitsController>().habits.where((h) => !h.tracking);
     final today = AppClock.today();
+    final weekStart = context.watch<SettingsController>().weekStart;
     final locale = Localizations.localeOf(context).toLanguageTag();
-    final weekdayLabels = WeekdayLabels.narrowFrom(locale, 1);
-    String letter(DateTime day) => weekdayLabels[day.weekday - 1];
+    final first = today.startOfWeek(weekStart);
+    final weekdayLabels = WeekdayLabels.narrowFrom(locale, weekStart);
+    String letter(DateTime day) => weekdayLabels[(day.weekday - weekStart + 7) % 7];
 
     double ratio(DateTime day) {
       final due = habits
@@ -428,12 +430,12 @@ class _WeekStrip extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        for (var back = 6; back >= 0; back--) ...[
+        for (var i = 0; i < 7; i++) ...[
           Builder(
             builder: (context) {
-              final day = today.addDays(-back);
+              final day = first.addDays(i);
               final value = ratio(day);
-              final isToday = back == 0;
+              final isToday = day.epochDay == today.epochDay;
               return Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 3),
                 child: Column(
