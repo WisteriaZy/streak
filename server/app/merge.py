@@ -1166,7 +1166,8 @@ class SyncEngine:
             "project": project,
             "tags": list(tags or []),
             "pinned": bool(pinned),
-            "steps": step_values,
+            # Hash the request intent only: step ids are generated per call.
+            "steps": [{"text": s["text"], "done": s["done"]} for s in step_values],
             "paper": int(paper),
             "repeat": repeat_value,
             "focus_only": bool(focus_only),

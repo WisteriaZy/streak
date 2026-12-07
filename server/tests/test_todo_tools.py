@@ -161,12 +161,20 @@ def test_create_todo_requires_date_for_time_and_repeat(engine: SyncEngine):
 
 def test_create_idempotency_replay_and_conflict(engine: SyncEngine):
     first, revision, changed = _create(
-        engine, text="Water plants", idempotency_key="plant-1"
+        engine,
+        text="Water plants",
+        date="2026-12-07",
+        steps=[{"text": "fill can"}, {"text": "water"}],
+        idempotency_key="plant-1",
     )
     assert changed is True and revision == 1
 
     replay, replay_revision, replay_changed = _create(
-        engine, text="Water plants", idempotency_key="plant-1"
+        engine,
+        text="Water plants",
+        date="2026-12-07",
+        steps=[{"text": "fill can"}, {"text": "water"}],
+        idempotency_key="plant-1",
     )
     assert replay_changed is False
     assert replay["id"] == first["id"]
