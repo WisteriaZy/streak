@@ -11,6 +11,7 @@ import 'package:streak/app/lock_design.dart';
 import 'package:streak/app/pin_setup_page.dart';
 import 'package:streak/app/theme/app_tokens.dart';
 import 'package:streak/core/database/local_store.dart';
+import 'package:streak/core/i18n/date_labels.dart';
 import 'package:streak/core/i18n/l10n.dart';
 import 'package:streak/core/widgets/sheet_type.dart';
 import 'package:streak/core/utils/app_dirs.dart';
@@ -29,6 +30,7 @@ import 'package:streak/features/settings/state/settings_controller.dart';
 import 'package:streak/features/settings/widgets/minimal_settings_widgets.dart';
 import 'package:streak/services/backup_service.dart';
 import 'package:streak/services/auto_sync.dart';
+import 'package:streak/services/cloud_sync/cloud_sync_service.dart';
 import 'package:streak/services/folder_sync.dart';
 import 'package:streak/services/home_widget_service.dart';
 import 'package:streak/services/import_service.dart';
@@ -197,6 +199,52 @@ class SettingsActions {
     if (last == null) return label;
     final locale = Localizations.localeOf(context).toString();
     return '$label  ·  ${DateFormat.yMMMd(locale).add_Hm().format(last)}';
+  }
+
+  static List<String> dateFormatLabels(BuildContext context) {
+    final sample = DateTime(2026, 12, 6);
+    final locale = Localizations.localeOf(context).toLanguageTag();
+    return [
+      context.l10n.date_format_auto,
+      AppDateFormat.medium(sample, locale, AppDateFormat.isoYmd),
+      AppDateFormat.medium(sample, locale, AppDateFormat.longYmd),
+      AppDateFormat.medium(sample, locale, AppDateFormat.mdy),
+      AppDateFormat.medium(sample, locale, AppDateFormat.dmy),
+    ];
+  }
+
+  static String dateFormatLabel(BuildContext context, int value) {
+    final labels = dateFormatLabels(context);
+    return labels[value.clamp(0, labels.length - 1)];
+  }
+
+  static Future<void> pickDateFormat(BuildContext context) {
+    final settings = context.read<SettingsController>();
+    return showOptionSheet(
+      context,
+      title: context.l10n.date_format,
+      options: dateFormatLabels(context),
+      index: settings.dateFormat.clamp(0, AppDateFormat.all.length - 1),
+      onSelected: settings.setDateFormat,
+    );
+  }
+
+  static String cloudSyncSubtitle(BuildContext context) {
+    final settings = context.watch<SettingsController>();
+    if (!settings.syncsCloud) return context.l10n.cloud_sync_off;
+    final last = settings.cloudSyncLastAt;
+    if (last == null) return context.l10n.cloud_sync_on;
+    final locale = Localizations.localeOf(context).toString();
+    return '${context.l10n.cloud_sync_on}  ·  ${DateFormat.yMMMd(locale).add_Hm().format(last)}';
+  }
+
+  static Future<void> showCloudSyncSheet(BuildContext context) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (_) => const _CloudSyncSheet(),
+    );
   }
 
   static String backupFolderLabel(BuildContext context, String path) {
@@ -716,6 +764,193 @@ class _NameDialogState extends State<_NameDialog> {
           child: Text(context.l10n.save),
         ),
       ],
+    );
+  }
+}
+
+class _CloudSyncSheet extends StatefulWidget {
+  const _CloudSyncSheet();
+
+  @override
+  State<_CloudSyncSheet> createState() => _CloudSyncSheetState();
+}
+
+class _CloudSyncSheetState extends State<_CloudSyncSheet> {
+  late final TextEditingController _url;
+  late final TextEditingController _token;
+  late bool _enabled;
+  bool _busy = false;
+  bool _obscure = true;
+  String? _status;
+  bool _statusIsError = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final s = context.read<SettingsController>();
+    _enabled = s.cloudSyncEnabled;
+    _url = TextEditingController(text: s.cloudSyncUrl);
+    _token = TextEditingController(text: s.cloudSyncToken);
+  }
+
+  @override
+  void dispose() {
+    _url.dispose();
+    _token.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveConfig() async {
+    final settings = context.read<SettingsController>();
+    await settings.setCloudSyncConfig(
+      enabled: _enabled,
+      url: _url.text,
+      token: _token.text,
+    );
+    AutoSync.reconfigure();
+  }
+
+  Future<void> _test() async {
+    setState(() {
+      _busy = true;
+      _status = null;
+    });
+    final err = await CloudSyncService.testConnection(
+      baseUrl: _url.text,
+      authToken: _token.text,
+    );
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _status = err ?? context.l10n.cloud_sync_connected;
+      _statusIsError = err != null;
+    });
+  }
+
+  Future<void> _syncNow() async {
+    setState(() {
+      _busy = true;
+      _status = null;
+    });
+    await _saveConfig();
+    if (!mounted) return;
+    final brought = await LocalStore.guardWrites(CloudSyncService.syncNow);
+    if (!mounted) return;
+    final settings = context.read<SettingsController>();
+    settings.refreshCloudSyncState();
+    if (brought > 0) {
+      await SettingsActions.reloadAll(context);
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      if (brought < 0) {
+        _status = CloudSyncService.lastError ?? context.l10n.cloud_sync_failed;
+        _statusIsError = true;
+      } else {
+        _status = context.l10n.cloud_sync_synced;
+        _statusIsError = false;
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottom = MediaQuery.viewInsetsOf(context).bottom;
+    final l10n = context.l10n;
+    return SafeArea(
+      top: false,
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(20, 4, 20, 20 + bottom),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SheetTitle(
+              l10n.cloud_sync,
+              subtitle: l10n.cloud_sync_sub,
+            ),
+            const SizedBox(height: 12),
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              secondary: Icon(LucideIcons.cloud, color: context.tokens.muted),
+              title: Text(
+                l10n.cloud_sync,
+                style: sheetOptionStyle(context, size: 15),
+              ),
+              value: _enabled,
+              onChanged: (value) async {
+                setState(() => _enabled = value);
+                await _saveConfig();
+              },
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _url,
+              keyboardType: TextInputType.url,
+              autocorrect: false,
+              decoration: InputDecoration(
+                labelText: l10n.cloud_sync_url,
+                hintText: l10n.cloud_sync_url_hint,
+                border: const OutlineInputBorder(),
+              ),
+              onChanged: (_) => _saveConfig(),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _token,
+              obscureText: _obscure,
+              autocorrect: false,
+              decoration: InputDecoration(
+                labelText: l10n.cloud_sync_token,
+                hintText: l10n.cloud_sync_token_hint,
+                border: const OutlineInputBorder(),
+                suffixIcon: IconButton(
+                  icon: Icon(
+                    _obscure ? LucideIcons.eye : LucideIcons.eyeOff,
+                    size: 18,
+                  ),
+                  onPressed: () => setState(() => _obscure = !_obscure),
+                ),
+              ),
+              onChanged: (_) => _saveConfig(),
+            ),
+            if (_status != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                _status!,
+                style: TextStyle(
+                  fontSize: 13,
+                  color: _statusIsError
+                      ? context.tokens.danger
+                      : context.tokens.success,
+                ),
+              ),
+            ],
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _busy ? null : _test,
+                    icon: const Icon(LucideIcons.wifi, size: 16),
+                    label: Text(l10n.cloud_sync_test),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: _busy ? null : _syncNow,
+                    icon: const Icon(LucideIcons.refreshCw, size: 16),
+                    label: Text(l10n.cloud_sync_now),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import 'package:streak/core/express/express_motion.dart';
 import 'package:streak/core/extensions/color_extensions.dart';
 import 'package:streak/core/extensions/date_extensions.dart';
+import 'package:streak/core/i18n/date_labels.dart';
 import 'package:streak/core/i18n/l10n.dart';
 import 'package:streak/core/icons/habit_glyph.dart';
 import 'package:streak/core/routing/app_navigator.dart';
@@ -73,11 +74,10 @@ class IslandPanel extends StatelessWidget {
     final locale = Localizations.localeOf(context).toLanguageTag();
     String date;
     try {
-      date = DateFormat('EEE d MMM', locale).format(DateTime.now());
+      date = AppDateFormat.island(AppClock.now(), locale, settings.dateFormat);
     } catch (_) {
-      date = DateFormat('EEE d MMM').format(DateTime.now());
+      date = AppDateFormat.island(AppClock.now(), 'en', settings.dateFormat);
     }
-
     final Widget body = switch (shown) {
       IslandTab.today => _TodayTab(accent: accent, onLeave: onLeave),
       IslandTab.focus => _FocusTab(accent: accent, onLeave: onLeave),
@@ -409,14 +409,11 @@ class _WeekStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     final habits = context.watch<HabitsController>().habits.where((h) => !h.tracking);
     final today = AppClock.today();
+    final weekStart = context.watch<SettingsController>().weekStart;
     final locale = Localizations.localeOf(context).toLanguageTag();
-    String letter(DateTime day) {
-      try {
-        return DateFormat.E(locale).format(day).characters.first.toUpperCase();
-      } catch (_) {
-        return DateFormat.E().format(day).characters.first.toUpperCase();
-      }
-    }
+    final first = today.startOfWeek(weekStart);
+    final weekdayLabels = WeekdayLabels.narrowFrom(locale, weekStart);
+    String letter(DateTime day) => weekdayLabels[(day.weekday - weekStart + 7) % 7];
 
     double ratio(DateTime day) {
       final due = habits
@@ -433,12 +430,12 @@ class _WeekStrip extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        for (var back = 6; back >= 0; back--) ...[
+        for (var i = 0; i < 7; i++) ...[
           Builder(
             builder: (context) {
-              final day = today.addDays(-back);
+              final day = first.addDays(i);
               final value = ratio(day);
-              final isToday = back == 0;
+              final isToday = day.epochDay == today.epochDay;
               return Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 3),
                 child: Column(
@@ -1297,10 +1294,11 @@ class _TasksTabState extends State<_TasksTab> {
     if (_day == 1) return l10n.tomorrow;
     final day = AppClock.today().addDays(_day);
     final locale = Localizations.localeOf(context).toLanguageTag();
+    final format = context.read<SettingsController>().dateFormat;
     try {
-      return toBeginningOfSentenceCase(DateFormat('EEE d', locale).format(day));
+      return AppDateFormat.shortWithWeekday(day, locale, format);
     } catch (_) {
-      return toBeginningOfSentenceCase(DateFormat('EEE d').format(day));
+      return AppDateFormat.shortWithWeekday(day, 'en', format);
     }
   }
 

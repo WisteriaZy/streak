@@ -51,3 +51,10 @@ app.*.map.json
 
 # Kotlin compiler cache
 /android/.kotlin/
+
+# Self-hosted sync & MCP server runtime artifacts
+/server/.venv/
+/server/.pytest_cache/
+/server/data/
+/server/.env
+**/__pycache__/

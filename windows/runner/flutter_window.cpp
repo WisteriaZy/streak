@@ -1,8 +1,8 @@
 #include "flutter_window.h"
 
+#include <dwmapi.h>
 #include <flutter/standard_method_codec.h>
 #include <shellapi.h>
-
 #include <optional>
 #include <thread>
 
@@ -108,6 +108,23 @@ bool FlutterWindow::OnCreate() {
     }
     SweepToasts(call.arguments(), std::move(result));
   });
+  platform_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "streak/platform",
+          &flutter::StandardMethodCodec::GetInstance());
+  platform_channel_->SetMethodCallHandler(
+      [this](const auto& call, auto result) {
+        if (call.method_name() == "getSystemAccentColor") {
+          auto color = ReadSystemAccentColor();
+          if (color.has_value()) {
+            result->Success(flutter::EncodableValue(*color));
+          } else {
+            result->Success();
+          }
+          return;
+        }
+        result->NotImplemented();
+      });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -292,6 +309,36 @@ void FlutterWindow::SweepToasts(
     }
   }).detach();
 }
+std::optional<int64_t> FlutterWindow::ReadSystemAccentColor() const {
+  DWORD abgr = 0;
+  DWORD size = sizeof(abgr);
+  if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM",
+                   L"AccentColor", RRF_RT_REG_DWORD, nullptr, &abgr,
+                   &size) == ERROR_SUCCESS) {
+    // Registry AccentColor is stored as 0xAABBGGRR; convert to 0xAARRGGBB.
+    const uint32_t r = abgr & 0xFF;
+    const uint32_t g = (abgr >> 8) & 0xFF;
+    const uint32_t b = (abgr >> 16) & 0xFF;
+    const uint32_t argb = 0xFF000000u | (r << 16) | (g << 8) | b;
+    return static_cast<int64_t>(argb);
+  }
+  DWORD argb = 0;
+  BOOL opaque = FALSE;
+  if (SUCCEEDED(DwmGetColorizationColor(&argb, &opaque))) {
+    return static_cast<int64_t>(0xFF000000u | (argb & 0x00FFFFFFu));
+  }
+  return std::nullopt;
+}
+
+void FlutterWindow::NotifySystemAccentChanged() {
+  if (!platform_channel_) return;
+  auto color = ReadSystemAccentColor();
+  if (color.has_value()) {
+    platform_channel_->InvokeMethod(
+        "onSystemAccentColorChanged",
+        std::make_unique<flutter::EncodableValue>(*color));
+  }
+}
 
 void FlutterWindow::SendAway(bool away) {
   if (away == away_) return;
@@ -474,6 +521,7 @@ void FlutterWindow::OnDestroy() {
   window_channel_ = nullptr;
   island_channel_ = nullptr;
   toast_channel_ = nullptr;
+  platform_channel_ = nullptr;
   island_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -541,6 +589,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_DWMCOLORIZATIONCOLORCHANGED:
+      NotifySystemAccentChanged();
+      break;
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;

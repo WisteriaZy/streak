@@ -419,6 +419,17 @@ class _ClassicPreferencesPage extends StatelessWidget {
                   ),
                   settingsDivider(context),
                   NavRow(
+                    icon: LucideIcons.calendar,
+                    title: context.l10n.date_format,
+                    subtitle: context.l10n.date_format_sub,
+                    value: SettingsActions.dateFormatLabel(
+                      context,
+                      settings.dateFormat,
+                    ),
+                    onTap: () => SettingsActions.pickDateFormat(context),
+                  ),
+                  settingsDivider(context),
+                  NavRow(
                     icon: LucideIcons.moon,
                     title: context.l10n.day_start,
                     subtitle: context.l10n.day_start_sub,
@@ -965,6 +976,13 @@ class _ClassicDataPage extends StatelessWidget {
           title: context.l10n.auto_backup,
           subtitle: SettingsActions.autoBackupSubtitle(context),
           onTap: () => SettingsActions.pickAutoBackup(context),
+        ),
+        settingsDivider(context),
+        NavRow(
+          icon: LucideIcons.cloud,
+          title: context.l10n.cloud_sync,
+          subtitle: SettingsActions.cloudSyncSubtitle(context),
+          onTap: () => SettingsActions.showCloudSyncSheet(context),
         ),
         if (SettingsActions.canRefresh(context)) ...[
           settingsDivider(context),

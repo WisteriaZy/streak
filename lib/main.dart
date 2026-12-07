@@ -9,6 +9,7 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'package:provider/provider.dart';
 import 'package:streak/app/startup_failure.dart';
 import 'package:streak/app/theme/app_font.dart';
+import 'package:streak/app/theme/dynamic_color_service.dart';
 import 'package:streak/app/streak_app.dart';
 import 'package:streak/core/database/local_store.dart';
 import 'package:streak/core/utils/app_dirs.dart';
@@ -105,6 +106,7 @@ Future<void> _startup() async {
 
   await initializeDateFormatting();
   await LocalStore.init();
+  await DynamicColorService.init();
   await AppFont.use(
     LocalStore.setting('systemFont', false),
     LocalStore.setting('customFont', ''),

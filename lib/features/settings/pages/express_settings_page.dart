@@ -618,6 +618,16 @@ List<Widget> _preferenceTiles(BuildContext context) {
           ),
         ),
         ExpressTile(
+          icon: LucideIcons.calendar,
+          title: context.l10n.date_format,
+          subtitle: context.l10n.date_format_sub,
+          value: SettingsActions.dateFormatLabel(
+            context,
+            settings.dateFormat,
+          ),
+          onTap: () => SettingsActions.pickDateFormat(context),
+        ),
+        ExpressTile(
           icon: LucideIcons.moon,
           title: context.l10n.day_start,
           subtitle: context.l10n.day_start_sub,
@@ -982,6 +992,12 @@ List<Widget> _dataTiles(BuildContext context) {
           title: context.l10n.auto_backup,
           subtitle: SettingsActions.autoBackupSubtitle(context),
           onTap: () => SettingsActions.pickAutoBackup(context),
+        ),
+        ExpressTile(
+          icon: LucideIcons.cloud,
+          title: context.l10n.cloud_sync,
+          subtitle: SettingsActions.cloudSyncSubtitle(context),
+          onTap: () => SettingsActions.showCloudSyncSheet(context),
         ),
         if (SettingsActions.canRefresh(context))
           ExpressTile(

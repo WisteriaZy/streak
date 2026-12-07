@@ -1996,5 +1996,22 @@
       }
     }
   },
-  "room_photo": "Photo"
+  "room_photo": "Photo",
+  "color_theme_dynamic": "Dynamic (System)",
+  "date_format": "Date format",
+  "date_format_sub": "Choose how dates are shown across the app",
+  "date_format_auto": "Auto (Follow language)",
+  "cloud_sync": "Cloud sync",
+  "cloud_sync_sub": "Sync across devices and expose data via self-hosted MCP server",
+  "cloud_sync_off": "Off",
+  "cloud_sync_on": "Enabled",
+  "cloud_sync_url": "Server URL",
+  "cloud_sync_url_hint": "https://streak.example.com",
+  "cloud_sync_token": "Sync Token",
+  "cloud_sync_token_hint": "Bearer token from server .env",
+  "cloud_sync_test": "Test connection",
+  "cloud_sync_now": "Sync now",
+  "cloud_sync_connected": "Connected successfully",
+  "cloud_sync_synced": "Synced with server",
+  "cloud_sync_failed": "Cloud sync failed"
 }

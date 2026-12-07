@@ -470,6 +470,16 @@ class _PreferencesPage extends StatelessWidget {
               ),
             ),
             SoftRow(
+              icon: LucideIcons.calendar,
+              title: context.l10n.date_format,
+              subtitle: context.l10n.date_format_sub,
+              value: SettingsActions.dateFormatLabel(
+                context,
+                settings.dateFormat,
+              ),
+              onTap: () => SettingsActions.pickDateFormat(context),
+            ),
+            SoftRow(
               icon: LucideIcons.moon,
               title: context.l10n.day_start,
               subtitle: context.l10n.day_start_sub,
@@ -900,6 +910,12 @@ class _DataPage extends StatelessWidget {
               title: context.l10n.auto_backup,
               subtitle: SettingsActions.autoBackupSubtitle(context),
               onTap: () => SettingsActions.pickAutoBackup(context),
+            ),
+            SoftRow(
+              icon: LucideIcons.cloud,
+              title: context.l10n.cloud_sync,
+              subtitle: SettingsActions.cloudSyncSubtitle(context),
+              onTap: () => SettingsActions.showCloudSyncSheet(context),
             ),
             if (SettingsActions.canRefresh(context))
               SoftRow(
