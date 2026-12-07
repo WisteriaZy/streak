@@ -10,6 +10,7 @@ services:
     environment:
       DATA_DIR: /data
       PORT: ${PORT:-8016}
+      MCP_PORT: ${MCP_PORT:-8017}
     volumes:
       - ./data:/data
     healthcheck:

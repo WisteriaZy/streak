@@ -63,21 +63,39 @@ class BearerAuthASGI:
         await self.app(scope, receive, send)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    include_mcp: bool = True,
+    db: Database | None = None,
+    engine: SyncEngine | None = None,
+    broadcaster: EventBroadcaster | None = None,
+) -> FastAPI:
+    """Build the server app.
+
+    ``include_mcp=False`` yields the public app: it serves cloud sync only and has
+    no ``/mcp`` mount at all, so the MCP surface can be bound to a separate
+    loopback/internal listener instead of being reachable through the tunnel.
+    Passing existing ``db``/``engine``/``broadcaster`` lets both apps share one
+    SQLite connection pool and write lock inside a single process.
+    """
     cfg = settings or Settings.from_env()
-    db = Database(cfg)
-    engine = SyncEngine(db)
-    broadcaster = EventBroadcaster()
-    mcp = create_mcp_server(engine, broadcaster)
-    mcp_http = mcp.streamable_http_app()
+    db = db if db is not None else Database(cfg)
+    engine = engine if engine is not None else SyncEngine(db)
+    broadcaster = broadcaster if broadcaster is not None else EventBroadcaster()
+    mcp = create_mcp_server(engine, broadcaster) if include_mcp else None
+    mcp_http = mcp.streamable_http_app() if mcp is not None else None
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        if mcp is None:
+            yield
+            return
         async with mcp.session_manager.run():
             yield
 
     app = FastAPI(
-        title="Streak Sync & MCP Server",
+        title="Streak Sync & MCP Server" if include_mcp else "Streak Sync Server",
         version="0.1.0",
         lifespan=lifespan,
     )
@@ -165,7 +183,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def export_backup() -> dict[str, Any]:
         return engine.export_snapshot()
 
-    app.mount("/mcp", BearerAuthASGI(mcp_http, cfg.mcp_token, realm="mcp"))
+    if mcp_http is not None:
+        app.mount("/mcp", BearerAuthASGI(mcp_http, cfg.mcp_token, realm="mcp"))
     return app
 
 

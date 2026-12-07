@@ -62,6 +62,13 @@ CREATE TABLE IF NOT EXISTS mcp_idempotency (
 
 CREATE INDEX IF NOT EXISTS idx_mcp_idempotency_expiry
     ON mcp_idempotency(expires_at);
+
+CREATE TABLE IF NOT EXISTS digest_log (
+    day_key TEXT PRIMARY KEY,
+    sent_at INTEGER NOT NULL,
+    hub_episode_id TEXT,
+    summary_chars INTEGER NOT NULL DEFAULT 0
+);
 """
 
 class Database:

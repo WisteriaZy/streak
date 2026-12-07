@@ -18,8 +18,9 @@ RUN uv sync --no-dev
 RUN mkdir -p /data/backups
 
 ENV DATA_DIR=/data \
-    PORT=8016
+    PORT=8016 \
+    MCP_PORT=8017
 
-EXPOSE 8016
+EXPOSE 8016 8017
 
-CMD ["uv", "run", "--no-sync", "uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8016"]
+CMD ["uv", "run", "--no-sync", "python", "-m", "app.main"]
